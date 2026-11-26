@@ -23,8 +23,8 @@ description: "My-PKM Master Architect Skill (Pure Dynamic SSOT): My-Wiki Rules.m
 
 | 구분 | 제미나이 앱 (`obsidian-vault-manager`) | Antigravity (`agy` — `pkm_manager` & `pkm_parse`) |
 | :--- | :--- | :--- |
-| **볼트 접근 경로** | Google Drive API (`parentId` + `title` 쿼리) | 로컬 마운트 정션 (`./My-Wiki` ➔ `G:\내 드라이브\My-Wiki`) 및 `obsidian` MCP |
-| **파일 생성/수정** | Google Docs 자동 변환 방지를 위해 `application/octet-stream` 업로드 + 구버전을 `.trash`로 이동하는 **`Replace-and-Trash`** 사용 | Google Drive for Desktop(`DriveFS`)이 `.md` 확장자와 `fileId`를 자동 보존하므로 **`.trash` 백업 생성 없이 로컬 파일 I/O 및 `obsidian:vault_patch`로 직접 In-Place 수정** |
+| **볼트 접근 경로** | Google Drive API (`parentId` + `title` 쿼리) | 로컬 마운트 정션 (`./My-Wiki` ➔ `G:\내 드라이브\My-Wiki`) 및 `obsidian` 플러그인(`obsidian-cli`, `obsidian-markdown`) |
+| **파일 생성/수정** | Google Docs 자동 변환 방지를 위해 `application/octet-stream` 업로드 + 구버전을 `.trash`로 이동하는 **`Replace-and-Trash`** 사용 | Google Drive for Desktop(`DriveFS`)이 `.md` 확장자와 `fileId`를 자동 보존하므로 **`.trash` 백업 생성 없이 로컬 파일 I/O 및 `obsidian` CLI(`obsidian-cli`)로 직접 In-Place 수정** |
 | **노트 폴더 이동** | 새 폴더에 재생성 후 구 파일 `.trash` 이동 | `compile_helper.py move-note` 또는 `shutil.move`로 **직접 이동 (In-Place Move)** |
 | **외부 바이너리 파싱** | 불가 (또는 제한적) | **`pkm_parse` (`parse_sources.py`) 전담**: `Inbox_Raw/` 문서를 `kordoc` 텍스트·표 파싱 후 순수 마크다운(프론트매터 없음)으로 `000. Inbox/` 적재 |
 | **헌법 본문 보호** | 사용자 지시 시 헌법 업데이트 | 사용자의 명시적 헌법 개정 지시가 없는 한 **`./My-Wiki/My-Wiki Rules.md` 본문은 임의 수정하지 않음** |

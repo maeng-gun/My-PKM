@@ -61,11 +61,12 @@
   - Case 1 (독서 5차원 직교), Case 2 (조간신문 역순 타임라인), Case 3 (산업·기업 234개 N:1:N 모래시계), Case 4 (이론 T1~T5 15개 Lv2 · 매크로 M1~M6 17개 Lv2 탑다운 골격 및 지연 실체화).
   - 11대 표준 파일명 접두사(`T#_`, `T#-S#_`, `M#_`, `M#-S#_`, `C#_`, `C#-S#_`, `산업_`, `기업_`, `도서_`, `인물_`, `_인덱스_`)를 준수합니다.
 
-### 2.5 하이브리드 제어 프로토콜 (`agy` 로컬 In-Place I/O + Obsidian MCP)
+### 2.5 하이브리드 제어 프로토콜 (`agy` 로컬 In-Place I/O + `obsidian` 플러그인)
 - **제미나이 앱 대비 `agy` 네이티브 I/O 차별성**:
-  - 제미나이 앱은 Google Drive API 제약으로 `Replace-and-Trash`(`.trash` 백업)를 사용하지만, `agy`는 로컬 정션(`./My-Wiki`)과 `DriveFS`를 통해 `.md` 확장자와 `fileId`를 자동 보존하므로 **`.trash` 백업 생성 없이 로컬 파일시스템 I/O(`compile_helper.py`, `edit_file`, `shutil.move`) 및 `obsidian` MCP(`vault_patch`, `open_file`, `active_file_get_path`)로 직접 In-Place 수정·이동**을 수행합니다.
+  - 제미나이 앱은 Google Drive API 제약으로 `Replace-and-Trash`(`.trash` 백업)를 사용하지만, `agy`는 로컬 정션(`./My-Wiki`)과 `DriveFS`를 통해 `.md` 확장자와 `fileId`를 자동 보존하므로 **`.trash` 백업 생성 없이 로컬 파일시스템 I/O(`compile_helper.py`, `edit_file`, `shutil.move`) 및 `obsidian` 플러그인(`obsidian-cli`, `obsidian-markdown`, `json-canvas`, `obsidian-bases`)으로 직접 In-Place 수정·이동**을 수행합니다.
+  - 특히 노트 이름 변경(`obsidian rename`)·이동(`obsidian move`) 시 내부 링크 자동 업데이트가 필요한 경우 `obsidian-cli` 스킬을 우선 활용하고, 대용량 본문 작성이나 백슬래시(`\`) 포함 텍스트는 로컬 정션(`./My-Wiki`) 직접 파일 I/O를 사용합니다.
 - **오프라인/배치 폴백**:
-  - 옵시디언 데스크톱 앱이 종료되어 있어 MCP 연결 실패(`ECONNREFUSED`)가 발생할 경우, 작업 중단 없이 로컬 정션(`./My-Wiki`) 직접 파일 I/O 및 `compile_helper.py` CLI로 매끄럽게 수행합니다.
+  - 옵시디언 데스크톱 앱이 종료되어 있어 `obsidian` CLI 연결이 불가할 경우, 작업 중단 없이 로컬 정션(`./My-Wiki`) 직접 파일 I/O 및 `compile_helper.py` CLI로 매끄럽게 수행합니다.
 
 ---
 
@@ -188,7 +189,7 @@ Valley AI(https://valley.ai) 사이트의 '월가 소식' 및 '오늘의 인사�
 | 하위 스킬 경로 | 스킬 명칭 | 담당 업무 및 주요 스크립트 | 주 실행 도구 및 인터페이스 |
 | :--- | :--- | :--- | :--- |
 | `.agents/skills/pkm_parse` | `pkm-parse` | • 외부 원천자료(`Inbox_Raw`) `kordoc` 기반 텍스트·표 파싱<br>• `000. Inbox/` 순수 파싱 마크다운 플랫 적재 (프론트매터 없음)<br>• 원본 바이너리 `Archive_Sources/` 아카이빙 (Inbox Zero) | Python CLI (`parse_sources.py`) 및 로컬 파일시스템 I/O |
-| `.agents/skills/pkm_manager` | `pkm-manager` | • `./My-Wiki/My-Wiki Rules.md` 동적 SSOT 로드 (`scripts/constitution_loader.py`)<br>• `000. Inbox/` 인박스 컴파일 및 역추적 재컴파일 (`scripts/compile_helper.py`)<br>• 상향 메타 컴파일 및 `500. Index` 분할 인덱스 관리<br>• 볼트 헌법 및 인덱스 무결성 감사 (`scripts/vault_linter.py`)<br>• 레거시 원천자료 ETL 하위 호환 (`scripts/ingest_sources.py`) | Python CLI (`constitution_loader.py`, `compile_helper.py`, `vault_linter.py`), `obsidian` MCP 및 로컬 정션(`./My-Wiki`) In-Place I/O |
+| `.agents/skills/pkm_manager` | `pkm-manager` | • `./My-Wiki/My-Wiki Rules.md` 동적 SSOT 로드 (`scripts/constitution_loader.py`)<br>• `000. Inbox/` 인박스 컴파일 및 역추적 재컴파일 (`scripts/compile_helper.py`)<br>• 상향 메타 컴파일 및 `500. Index` 분할 인덱스 관리<br>• 볼트 헌법 및 인덱스 무결성 감사 (`scripts/vault_linter.py`)<br>• 레거시 원천자료 ETL 하위 호환 (`scripts/ingest_sources.py`) | Python CLI (`constitution_loader.py`, `compile_helper.py`, `vault_linter.py`), `obsidian` 플러그인(`obsidian-cli`, `obsidian-markdown`) 및 로컬 정션(`./My-Wiki`) In-Place I/O |
 | `.agents/skills/pkm_clearing` | `pkm-clearing` | • 000~500 폴더(하위폴더 포함) 동기화 충돌/복제 접미사(`(1)`, `conflict` 등) 감지 및 정규화<br>• 동일 제목 다중 메모 발생 시 최신 버전(Winner) 선별 및 통합<br>• 볼트 외부 사전 안전 백업 (`.pkm_clearing_backup/`)<br>• 위키링크 무결성 복구 | Python CLI (`vault_clearing.py`) 및 로컬 파일시스템 I/O |
 | `.agents/skills/macro_portfolio_analysis` | `macro-portfolio-analysis` | • 거시경제 리포트 분석 및 4차원 직교 파라미터 추출<br>• 결정론적 퀀트 연산 엔진 (`scripts/calculate_metrics.py`)<br>• 포트폴리오 스냅샷 추출 (`scripts/fetch_portfolio.py`)<br>• Supabase DB 적재 (`scripts/load_to_supabase.py`) 및 Notion 업로드 | Python 퀀트 스크립트 및 Supabase REST API / Notion API |
 | `.agents/skills/valley_ai_scrap` | `valley-ai-scrap` | • Valley AI 월가 소식 및 인사이트 뉴스 크롤링 (`scripts/scrap_valley_news.py`)<br>• `My-Wiki/000. Inbox/` 기본 적재 및 파일명 정규화 | Python 웹 스크래퍼 및 로컬 파일시스템 I/O |
