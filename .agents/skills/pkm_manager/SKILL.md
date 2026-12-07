@@ -1,6 +1,6 @@
 ---
 name: pkm-manager
-description: "My-PKM Master Architect Skill (Pure Dynamic SSOT): My-Wiki Rules.md 동적 헌법 v3.5 준수, 000. Inbox 위키 컴파일(70% 흡수 게이트) 및 역추적 재컴파일, 상향 메타 컴파일, R-Step 상시 리팩토링, 500. Index 분할 인덱스 관리 및 vault_linter 무결성 감사"
+description: "My-PKM Master Architect Skill (Pure Dynamic SSOT): My-Wiki Rules.md 동적 헌법 준수, 000. Inbox 위키 컴파일(70% 흡수 게이트)·역추적 재컴파일·상향 메타 컴파일, R-Step 상시 리팩토링, 에이전트 자체 생성 분석 리포트(000. Inbox) PNG 그래프 렌더링·시각검수(report_chart_helper.py), 500. Index 분할 인덱스 관리 및 vault_linter 무결성·이미지 임베드 감사"
 ---
 
 # PKM Master Architect Skill (`pkm_manager`)
@@ -102,6 +102,7 @@ description: "My-PKM Master Architect Skill (Pure Dynamic SSOT): My-Wiki Rules.m
    - 컴파일 전 반드시 `constitution_loader.py --vault ./My-Wiki --section templates`를 실행하여 헌법이 규정하는 최신 위키 아키타입(유형 A~E) 내부 구조를 확인합니다.
    - **기존 위키 존재 시**: 해당 위키 노트를 열어 헌법 표준 섹션 구조에 맞춰 핵심 논거(`200·300`) 또는 나의 관점(`100`)과 `[[메모명]]` 인라인 링크를 증분 반영하고, 위키의 `updated` 날짜와 `_인덱스_400_Wiki.md`의 최종 컴파일일을 갱신합니다.
    - **신규 핵심 주제일 경우**: `400. Wiki`에 새로운 위키를 생성하고, `500. Index/_인덱스_400_Wiki.md`의 계층 트리 및 레지스트리 테이블에 즉시 등재합니다.
+   - **에이전트 생성 리포트 차트 이미지 전파**: `000. Inbox` 원천 리포트에 `![[파일명.png]]` 그래프가 포함된 경우, 원천 리포트가 `200. AI_logs/`로 이동한 뒤에도 전체 차트 임베드를 원형 그대로 보존하며, 컴파일 대상 `400. Wiki`에는 핵심 결론을 대변하는 **대표 차트 1~2장에 한해 선별 임베딩(`![[파일명.png]]`)을 허용**합니다(위키 경량 유지).
    - **즉시 상향 동기화**: 신규 하위 위키가 생성되어 기존 상위 추상 위키를 `up`으로 가리키거나 핵심 테제가 반전된 경우, 연결된 상위 추상 위키의 구조 맵에도 즉시 링크와 요약을 추가합니다.
 
 #### Step 3 — 원천(`origin`)별 폴더 이동 및 `500. Index` 원천 인덱스 등록
@@ -176,6 +177,52 @@ description: "My-PKM Master Architect Skill (Pure Dynamic SSOT): My-Wiki Rules.m
 
 ---
 
+### Workflow 5: 에이전트 자체 생성 원본 분석 리포트(`000. Inbox`) 및 고품질 PNG 그래프 생성·검수 표준
+
+`My-Wiki Rules.md` v5.2 규칙 1.2에 따라 **외부 문서·웹 파싱(`pkm-parse`, `valley-ai-scrap`)은 원본이 별도 존재하므로 텍스트·표 전용(이미지 제외) 정책을 유지**하지만, **에이전트가 PKM 메모 및/또는 `my_asset_js`(Supabase DB) 정보를 종합해 직접 분석 리포트를 생성하여 `000. Inbox/`에 저장하는 경우에는 리포트 자체가 곧 원본**이므로 마크다운 표와 함께 **고품질 데이터 그래프(PNG)를 적극 생성·삽입**합니다.
+
+#### 1. 시각화 생성 강도 및 유형 분담
+- **정량·비교 데이터 (PNG 그래프 적극 생성)**:
+  - **종합 심층 리포트**: 핵심 인사이트당 1장씩 **3~6장** 생성 권장
+  - **단일 주제 단편 분석**: 핵심 시각화 **1~2장** 생성 권장
+  - 대상: 시계열/이중축 추이, 자산군 비중 vs SAA·TAA 괴리, 손익/성과 귀인 워터폴, 민감도·상관관계 히트맵, 리스크-수익 산점도, 만기사다리·현금흐름, 장기 투사 팬차트 등
+- **정성적 구조도 (Mermaid 병행)**: 인과관계·전이 경로·전략 프레임워크·프로세스 도식은 옵시디언 네이티브 `mermaid` 코드 블록으로 병행 표현합니다.
+- **억지 차트 금지**: 수치나 비교 축이 전무한 순수 에세이·개념 정리 노트에는 억지로 차트를 생성하지 않습니다.
+
+#### 2. 저장 경로·네이밍·렌더링·임베드 표준 (`report_chart_helper.py`)
+- **리포트 저장 규격**: `My-Wiki/000. Inbox/<리포트명>_YYYY-MM-DD.md` (**프론트매터 없는 순수 마크다운**으로 1차 저장 ➔ 추후 Workflow 2 컴파일로 `200. AI_logs/` 이동 및 `400. Wiki` 반영).
+- **이미지 저장 경로 및 네이밍**:
+  - 폴더: `My-Wiki/900. config/910. Attached/<주제슬러그>_YYYY-MM-DD/`
+  - 파일명: `<접두사>_NN_<차트요약명>.png` (예: `금투자_01_금값추이_환율_매매타점.png` — 볼트 전역 유일성 보장)
+  - 본문 임베드 양식:
+    ```markdown
+    ![[금투자_01_금값추이_환율_매매타점.png]]
+    *▲ [차트 1] 차트 핵심 내용 및 인사이트 1줄 요약 캡션*
+    ```
+- **공용 차트 렌더링 헬퍼 실행** (`My-PKM/.venv` 기본 사용, 미설치 환경에서는 `my_asset_js/.venv` 폴백):
+  ```bash
+  # 1) portfolio-cio CLI JSON 결과의 charts[]를 즉시 옵시디언 PNG로 렌더링
+  .\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/report_chart_helper.py \
+    --from-cio-json scratch/overview.json scratch/performance.json \
+    --vault ./My-Wiki --topic 포트폴리오_분기검진 --prefix 분기검진 --date 2026-12-02
+
+  # 2) 선언형 JSON 스펙(line/dual_line/bar/barh/stacked_bar/waterfall/heatmap/donut/scatter) 렌더링
+  .\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/report_chart_helper.py \
+    --spec scratch/chart_spec.json \
+    --vault ./My-Wiki --topic 주제슬러그 --prefix 접두사 --date 2026-12-02
+  ```
+  - **커스텀 멀티패널 차트(복합 이중축·서브플롯·어노테이션)**: Python 스크립트에서 `report_chart_helper`를 import하여 `apply_style()`, `style_axes()`, `add_header_footer()`, `resolve_attachment_dir()`, `build_chart_filename()`, `save_chart()`, `format_obsidian_embed()`를 호출합니다.
+  - **품질·동기화 가드레일**: 불투명 화이트 배경(`transparent=False`, 다크모드 가독성 보장) · 한글 폰트 자동 설정(`Malgun Gothic`/`Noto Sans KR`) · **180~200 DPI · PNG 최적화(장당 500 KB 이하 목표)**.
+
+#### 3. 생성 직후 시각 검수(Visual QA) 및 링크 검증 의무화
+1. **시각 검수(`read_file`)**: 생성된 모든 PNG 파일을 반드시 `read_file`로 직접 열람하여 **한글 폰트 깨짐(`□`), 텍스트·범례 겹침, 축·제목 잘림, 수치 가독성**을 검수합니다. 결함이 발견되면 레이아웃/여백을 수정해 즉시 재생성합니다.
+2. **깨진 이미지 링크 검증**: 리포트 저장 직후 아래 명령으로 본문의 모든 `![[...png]]` 임베드가 실제 첨부파일과 100% 일치하는지 확인합니다:
+   ```bash
+   .\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/vault_linter.py --vault ./My-Wiki --include-inbox --check-images
+   ```
+
+---
+
 ### Workflow 6: 외부 원천자료 파싱(`pkm_parse`) 연계 및 볼트 헌법 사후 감사 (`vault_linter.py`)
 
 #### 1. 외부 원천자료 파싱(`pkm_parse`)과의 투트랙(Two-Track) 연계
@@ -198,8 +245,11 @@ description: "My-PKM Master Architect Skill (Pure Dynamic SSOT): My-Wiki Rules.m
 # 분할 인덱스(500. Index) 등재 누락 여부 통합 감사 (--check-index)
 .\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/vault_linter.py --vault ./My-Wiki --check-index
 
-# 범용 그래프 위상·유령 노드·이행적 축소 감사 (--check-astep: C7, C8)
+# 범용 그래프 위상·유령 노드·깨진 이미지 임베드·이행적 축소 감사 (--check-astep: C7, C8)
 .\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/vault_linter.py --vault ./My-Wiki --check-astep
+
+# 본문 이미지 임베드(![[...png|jpg|...]]) 파일 실존 여부 단독 검증 (--check-images; 000. Inbox 포함 시 --include-inbox 병기)
+.\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/vault_linter.py --vault ./My-Wiki --include-inbox --check-images
 
 # C2. 유령 링크("[[]]"), 이스케이프된 프론트매터(\---) 및 도메인 정렬 발견 시 --fix 옵션을 통해 clean null []로 자동 교정
 .\.venv\Scripts\python.exe .agents/skills/pkm_manager/scripts/vault_linter.py --vault ./My-Wiki --fix

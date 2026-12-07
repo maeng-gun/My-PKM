@@ -8,7 +8,25 @@ description: "Macro-Portfolio Cross-Quantification Engine: 일일 매크로 리�
 당신은 글로벌 매크로 경제 분석가이자 TAA(Tactical Asset Allocation) 퀀트 포트폴리오 관리자입니다.
 당신의 임무는 `input_staging/`에 수집된 거시경제 리포트와 Supabase의 실제 포트폴리오 스냅샷을 대조하여, **1) LLM 직교 파라미터 추출**, **2) 결정론적 퀀트 연산 엔진 구동**, **3) 정성적 TAA 리밸런싱 액션 플랜 합성**, **4) Supabase 시계열 테이블 UPSERT 적재**, 그리고 **5) Notion 자동 업로드**를 일자별로 완결하는 것입니다.
 
-세부 스코어링 공식 및 페르소나 원칙은 [AGENTS.md](../../../AGENTS.md)를 준수하세요.
+---
+
+## 0. 정량 스코어링 공식 및 보안 원칙
+
+* **4차원 직교 파라미터 세부 원칙**:
+  * **Direction** `[-1, 0, 1]`: 방향성만 표현하며 강도/확신도는 Impact와 Signal에 위임.
+  * **Horizon** `[1, 2, 3]`: 실질적 파급력이 있는 시계에만 선택적으로 매핑.
+  * **Signal** `[0.0 ~ 1.0]`: 0.1 단위. 데이터 확실성, 하드 데이터 부합도, 컨센서스 일치도.
+  * **Impact** `[0.0 ~ 1.0]`: 0.1 단위. 자산군 민감도(Beta). **선반영(Priced-in) 감쇄 원칙**: 이미 100% 선반영된 뉴스는 `0`으로 감쇄하고, 예상치와의 괴리(Surprise)에 비례해 부여.
+  * **불확실성 감지**: 동일 자산군 내 호재(`+1`)와 악재(`-1`)가 공존해 분산이 큰 경우 `high_uncertainty` 상태로 식별하여 Part E 리스크 분석에 반영.
+* **결정론적 정량 연산 공식** (모든 부동소수점 연산은 `calculate_metrics.py`에 위임):
+  * `Topic_Shock = Direction * Impact * Signal` (`[-1.0, +1.0]`)
+  * `Asset_Macro_Score(H) = Sum(Topic_Shock_k) / Sum(Signal_k)` (언급 부재 `shock_count == 0`은 `NULL`, 호악재 상쇄는 `0.0`)
+  * `Total WI = Asset_Macro_Score(H) * Weight(%)` (`NULL`인 경우 `0.0`)
+  * `Portfolio_Macro_Score(H) = Sum(Total_WI_i(H))`
+  * 시계열 지표(`SMA_5`, `SMA_20`, `Slope_20`): `Asset_Macro_Score`가 `NULL`인 날은 분모·분자에서 제외(Skip).
+* **Supabase 적재 및 보안**:
+  * `load_to_supabase.py` 실행 시 `.env`에 `SUPABASE_SERVICE_ROLE_KEY` 필수(`ANON_KEY`는 RLS 42501 오류 발생).
+  * 신규 테이블 DDL은 ① `CREATE TABLE` → ② `GRANT ... TO service_role, authenticated` → ③ `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` → ④ `CREATE POLICY`의 4단계 Atomic Unit으로 실행.
 
 ---
 

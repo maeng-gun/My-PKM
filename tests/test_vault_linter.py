@@ -362,6 +362,70 @@ class TestVaultLinterUnit(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, "--exit-zero must return 0")
 
+    def test_check_images_valid_and_broken_embeds(self):
+        """Verify --check-images and --check-astep catch broken image embeds while passing valid attachments."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vault = Path(tmpdir) / "Vault"
+            ai_dir = vault / "200. AI_logs"
+            inbox_dir = vault / "000. Inbox"
+            attach_dir = vault / "900. config" / "910. Attached" / "테스트_리포트_2026-12-02"
+            ai_dir.mkdir(parents=True)
+            inbox_dir.mkdir(parents=True)
+            attach_dir.mkdir(parents=True)
+
+            # Real attachment image
+            (attach_dir / "테스트_01_비중비교.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+            # Valid AI report referencing existing PNG + code-fenced example (must be ignored)
+            (ai_dir / "정상_리포트.md").write_text(
+                "---\norigin: ai\ntype: analysis\ndomain: [portfolio]\nup: []\nstatus: active\ncreated: 2026-12-02\nupdated: 2026-12-02\n---\n"
+                "# 정상 리포트\n\n"
+                "![[테스트_01_비중비교.png]]\n"
+                "*▲ [차트 1] 정상 임베드*\n\n"
+                "```markdown\n![[코드블록내_예시.png]]\n```\n",
+                encoding="utf-8",
+            )
+
+            res_ok = subprocess.run(
+                [sys.executable, str(LINTER_PATH), "--vault", str(vault), "--check-images"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0, f"Valid image embed should pass: {res_ok.stdout}")
+
+            # Inbox note with broken image embed
+            (inbox_dir / "깨진차트_리포트_2026-12-02.md").write_text(
+                "# 미컴파일 리포트\n\n![[없는차트_02_누락.png]]\n",
+                encoding="utf-8",
+            )
+
+            # Without --include-inbox, inbox is excluded
+            res_excl = subprocess.run(
+                [sys.executable, str(LINTER_PATH), "--vault", str(vault), "--check-images"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(res_excl.returncode, 0)
+
+            # With --include-inbox --check-images, broken image in inbox MUST be flagged as C7
+            res_broken = subprocess.run(
+                [sys.executable, str(LINTER_PATH), "--vault", str(vault), "--include-inbox", "--check-images"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(res_broken.returncode, 1)
+            self.assertIn("없는차트_02_누락.png", res_broken.stdout)
+            self.assertIn("C7", res_broken.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

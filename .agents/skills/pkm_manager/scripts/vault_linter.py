@@ -92,6 +92,15 @@ ALLOWED_ATTACHMENT_EXTENSIONS: Set[str] = {
     ".canvas",
 }
 
+IMAGE_EMBED_EXTENSIONS: Set[str] = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".webp",
+}
+
 CORE_ATTRIBUTES: List[str] = [
     "origin",
     "type",
@@ -1107,12 +1116,104 @@ def audit_astep(
     return violations
 
 
+def audit_image_embeds(
+    vault_root: Path,
+    md_files: List[Path],
+    all_files: Optional[List[Path]] = None,
+) -> List[Violation]:
+    """Verify Obsidian `![[image.png]]` and local Markdown `![](image.png)` embeds resolve to real files."""
+    violations: List[Violation] = []
+    scan_pool = all_files if all_files is not None else [p for p in vault_root.rglob("*") if p.is_file()]
+
+    existing_names: Set[str] = set()
+    existing_rels: Set[str] = set()
+    for p in scan_pool:
+        if p.suffix.lower() not in IMAGE_EMBED_EXTENSIONS:
+            continue
+        try:
+            rel = p.relative_to(vault_root)
+            parts = rel.parts
+        except ValueError:
+            continue
+        if any(part in (".trash", ".obsidian") for part in parts):
+            continue
+        existing_names.add(p.name.lower())
+        existing_rels.add(rel.as_posix().lower())
+
+    for file_path in md_files:
+        try:
+            text = file_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+
+        lines = text.splitlines()
+        in_fenced_code = False
+        for idx, raw_line in enumerate(lines, 1):
+            stripped = raw_line.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fenced_code = not in_fenced_code
+                continue
+            if in_fenced_code:
+                continue
+
+            line_no_code = re.sub(r"`+[^`\n]*?`+", "", raw_line)
+
+            # 1) Obsidian wikilink image embeds: ![[filename.png]] or ![[path/to/file.png|600]]
+            for m in re.finditer(r"!\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]", line_no_code):
+                raw_target = m.group(1).strip()
+                if not raw_target:
+                    continue
+                suffix = Path(raw_target).suffix.lower()
+                if suffix not in IMAGE_EMBED_EXTENSIONS:
+                    continue
+                rel_key = raw_target.replace("\\", "/").lstrip("./").lower()
+                name_key = Path(raw_target).name.lower()
+                if rel_key not in existing_rels and name_key not in existing_names:
+                    violations.append(
+                        Violation(
+                            file_path,
+                            "C7",
+                            idx,
+                            f"Broken image embed detected: '![[{raw_target}]]' does not exist in vault attachments",
+                        )
+                    )
+
+            # 2) Standard Markdown local image embeds: ![alt](path/to/file.png)
+            for m in re.finditer(r"!\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", line_no_code):
+                raw_url = m.group(1).strip().strip("<>")
+                if not raw_url or re.match(r"^(?:https?://|data:|file://)", raw_url, re.IGNORECASE):
+                    continue
+                clean_path = raw_url.split("?")[0].split("#")[0]
+                suffix = Path(clean_path).suffix.lower()
+                if suffix not in IMAGE_EMBED_EXTENSIONS:
+                    continue
+                rel_key = clean_path.replace("\\", "/").lstrip("./").lower()
+                name_key = Path(clean_path).name.lower()
+                local_candidate = (file_path.parent / clean_path).resolve()
+                if (
+                    not local_candidate.exists()
+                    and rel_key not in existing_rels
+                    and name_key not in existing_names
+                ):
+                    violations.append(
+                        Violation(
+                            file_path,
+                            "C7",
+                            idx,
+                            f"Broken markdown image embed detected: '![]({raw_url})' does not exist in vault attachments",
+                        )
+                    )
+
+    return violations
+
+
 def audit_vault(
     vault_root: Path,
     auto_fix: bool = False,
     include_inbox: bool = False,
     check_index: bool = False,
     check_astep: bool = False,
+    check_images: bool = False,
     verbose: bool = False,
 ) -> Tuple[List[Violation], int]:
     """Audit entire vault directory for all constitutional checks."""
@@ -1167,6 +1268,9 @@ def audit_vault(
 
     if check_astep:
         all_violations.extend(audit_astep(vault_root, cfg, scanned_md_files))
+
+    if check_astep or check_images:
+        all_violations.extend(audit_image_embeds(vault_root, scanned_md_files, all_files=all_files))
 
     return all_violations, scanned_file_count
 
@@ -1349,7 +1453,12 @@ def main() -> int:
     parser.add_argument(
         "--check-astep",
         action="store_true",
-        help="Check C7 & C8: Opt-in A-Step 1~3 verification (Ghost targets & prefixes, DAG cycles & transitive triangles)",
+        help="Check C7 & C8: Opt-in A-Step 1~3 verification (Ghost targets, broken image embeds, prefixes, DAG cycles & transitive triangles)",
+    )
+    parser.add_argument(
+        "--check-images",
+        action="store_true",
+        help="Check C7 (Images): Verify all ![[...png|jpg|...]] image embeds resolve to existing files in vault attachments",
     )
     parser.add_argument(
         "--verbose",
@@ -1367,6 +1476,7 @@ def main() -> int:
             include_inbox=args.include_inbox,
             check_index=args.check_index,
             check_astep=args.check_astep,
+            check_images=args.check_images,
             verbose=args.verbose,
         )
     except FileNotFoundError as exc:
