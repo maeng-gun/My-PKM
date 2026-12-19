@@ -14,6 +14,7 @@
 | **지식 연결망 Canvas 생성** | PKM 마스터 아키텍트 | `.agents/skills/pkm_canvas` (`pkm-canvas`) | `My-Wiki/700. utilize/Canvas_*.canvas` 자동 컴파일 |
 | **거시경제-포트폴리오 퀀트 분석** | 매크로 분석가 & TAA 관리자 | `.agents/skills/macro_portfolio_analysis` (`macro-portfolio-analysis`) | 8대 자산군 4차원 스코어링, `calculate_metrics.py`, Supabase 적재 및 Notion 업로드 |
 | **Valley AI 뉴스 스크랩** | Valley AI 스크래퍼 | `.agents/skills/valley_ai_scrap` (`valley-ai-scrap`) | `scrap_valley_news.py`로 '월가 소식'·'오늘의 인사이트' 수집 ➔ `000. Inbox/` 저장 후 대기 |
+| **Valley AI 연사특강 강의노트화** | Valley AI 특강 아키텍트 | `.agents/skills/valley_lecture_noter` (`valley-lecture-noter`) | `run_lecture.py` (Process Loopback·Bitmovin 캡처·`faster-whisper`·RapidOCR 청크 패키징) ➔ `agy` 완결형 노트 재구성 ➔ `obsidian_exporter.py` (`000. Inbox/` + `910. Attached/` 저장 후 대기) |
 
 ---
 

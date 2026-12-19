@@ -14,3 +14,5 @@ secrets/
 /Archive_Sources/
 /.agents/teamwork/
 *.egg-info/
+.agents/skills/valley_lecture_noter/work/
+.agents/skills/valley_lecture_noter/bin/

@@ -1,0 +1,63 @@
+vault:
+  root: "./My-Wiki"
+  inbox_dir: "./My-Wiki/000. Inbox"
+  attached_dir: "./My-Wiki/900. config/910. Attached"
+  duplicate_scan_dirs:
+    - "./My-Wiki/000. Inbox"
+    - "./My-Wiki/300. Sources/310. 밸리 AI 리포트"
+
+paths:
+  work_dir: "./.agents/skills/valley_lecture_noter/work"
+  bin_dir: "./.agents/skills/valley_lecture_noter/bin"
+
+browser:
+  task_space_name: "valley-lecture-noter"
+  lecture_url_pattern: "valley.town/neuron-club/special-lectures/"
+  lecture_list_url: "https://www.valley.town/neuron-club/special-lectures"
+  playback_rate: 1.25
+  capture_interval_sec: 10
+  buffering_timeout_sec: 90
+
+audio:
+  mode: "process_loopback"        # process_loopback | device_loopback
+  target_process_name: "ego"
+  fallback_device_name: null      # null = default speaker, or "CABLE Input" etc.
+  sample_rate_out: 16000
+  silence_rms_threshold_db: -60.0
+
+slides:
+  phash_threshold: 8
+  ssim_threshold: 0.92
+  control_bar_crop_ratio: 0.12
+  min_ocr_chars: 15
+  max_attached_kb: 500
+  max_attached_width: 1600
+
+stt:
+  backend: "faster_whisper"
+  model: "large-v3-turbo"         # Phase 0 benchmark will confirm default
+  device: "auto"                  # auto -> cuda(float16) or cpu(int8)
+  compute_type: "int8"
+  cpu_threads: 6
+  beam_size: 5
+  vad_filter: true
+  domain_glossary:
+    - "밸리AI"
+    - "연사특강"
+    - "재무제표"
+    - "CAPEX"
+    - "HBM"
+    - "CoWoS"
+    - "FOMC"
+    - "PER"
+    - "PBR"
+    - "ROE"
+    - "EBITDA"
+    - "FCF"
+    - "현금흐름표"
+    - "금리"
+    - "인플레이션"
+
+chunking:
+  target_minutes: 15
+  max_chars: 5000
