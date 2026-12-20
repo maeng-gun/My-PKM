@@ -18,6 +18,7 @@ const captureIntervalSec = Math.max(2, Number(job.captureIntervalSec || 10));
 const bufferingTimeoutSec = Math.max(15, Number(job.bufferingTimeoutSec || 90));
 const testSeconds = Number(job.testSeconds || 0); // video seconds to capture (0 = full lecture)
 const startAtSec = Number(job.startAtSec || 0);
+const captureScreenshots = Boolean(job.captureScreenshots); // default false: DRM-safe audio-first mode
 const rawFramesDir = job.rawFramesDir;
 const manifestPath = job.manifestPath;
 
@@ -188,7 +189,7 @@ await page.evaluate((r) => {
   }
 }, desiredRate);
 
-// Read final initial playback state
+// Read final initial playback state + audio decode diagnostics
 const startInfo = await page.evaluate(() => {
   const v = document.querySelector("video");
   return {
@@ -197,8 +198,14 @@ const startInfo = await page.evaluate(() => {
     playbackRate: v ? v.playbackRate : 1.0,
     muted: v ? v.muted : false,
     volume: v ? v.volume : 1.0,
+    audioDecodedBytes: v && typeof v.webkitAudioDecodedByteCount === "number" ? v.webkitAudioDecodedByteCount : -1,
+    videoDecodedBytes: v && typeof v.webkitVideoDecodedByteCount === "number" ? v.webkitVideoDecodedByteCount : -1,
   };
 });
+let pageInfo = null;
+try {
+  pageInfo = await page.info();
+} catch (e) {}
 
 const startVideoTime = startInfo.currentTime;
 const wallStartMs = Date.now();
@@ -212,6 +219,10 @@ emit({
   duration_sec: Math.round(durationSec),
   muted: startInfo.muted,
   volume: startInfo.volume,
+  audio_decoded_bytes: startInfo.audioDecodedBytes,
+  video_decoded_bytes: startInfo.videoDecodedBytes,
+  capture_screenshots: captureScreenshots,
+  page_info: pageInfo,
 });
 
 // Clear/create manifest
@@ -348,12 +359,17 @@ while (true) {
     }
   }
 
-  if (nowMs >= nextCaptureWallMs) {
+  if (captureScreenshots && nowMs >= nextCaptureWallMs) {
     try {
       await capturePlayerFrame(frameIdx, vState.currentTime, wallElapsedSec);
       frameIdx++;
     } catch (e) {
-      emit({ event: "FRAME_CAPTURE_WARN", frame_idx: frameIdx, error: String(e) });
+      const msg = String(e);
+      emit({ event: "FRAME_CAPTURE_WARN", frame_idx: frameIdx, error: msg });
+      if (msg.toLowerCase().includes("drm")) {
+        emit({ event: "DRM_SCREENSHOT_DISABLED", reason: msg });
+        break;
+      }
     }
     nextCaptureWallMs = nowMs + captureIntervalSec * 1000;
   }
@@ -361,21 +377,27 @@ while (true) {
   await page.waitForTimeout(1000);
 }
 
-// Capture one final frame before pausing
+// Read final audio/video diagnostics and pause cleanly
 const endState = await page.evaluate(() => {
   const v = document.querySelector("video");
   const cur = v ? v.currentTime : 0;
   const dur = v && Number.isFinite(v.duration) ? v.duration : 0;
   const rate = v ? v.playbackRate : 1.0;
+  const audioBytes = v && typeof v.webkitAudioDecodedByteCount === "number" ? v.webkitAudioDecodedByteCount : -1;
+  const videoBytes = v && typeof v.webkitVideoDecodedByteCount === "number" ? v.webkitVideoDecodedByteCount : -1;
+  const muted = v ? v.muted : false;
+  const volume = v ? v.volume : 0;
   if (v) v.pause();
-  return { currentTime: cur, duration: dur, playbackRate: rate };
+  return { currentTime: cur, duration: dur, playbackRate: rate, audioBytes, videoBytes, muted, volume };
 });
 
-try {
-  await capturePlayerFrame(frameIdx, endState.currentTime, (Date.now() - wallStartMs) / 1000.0);
-  frameIdx++;
-} catch (e) {
-  // Ignore final frame error
+if (captureScreenshots) {
+  try {
+    await capturePlayerFrame(frameIdx, endState.currentTime, (Date.now() - wallStartMs) / 1000.0);
+    frameIdx++;
+  } catch (e) {
+    // Ignore final frame error
+  }
 }
 
 emit({
@@ -386,6 +408,10 @@ emit({
   captured_video_sec: Number((endState.currentTime - startVideoTime).toFixed(3)),
   wall_elapsed_sec: Number(((Date.now() - wallStartMs) / 1000.0).toFixed(2)),
   actual_playback_rate: endState.playbackRate,
+  audio_decoded_bytes: endState.audioBytes,
+  video_decoded_bytes: endState.videoBytes,
+  muted: endState.muted,
+  volume: endState.volume,
   frames_captured: frameIdx,
   duration_sec: Math.round(endState.duration || durationSec),
 });

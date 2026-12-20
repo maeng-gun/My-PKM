@@ -34,6 +34,7 @@ from obsidian_exporter import (  # noqa: E402
     strip_yaml_frontmatter,
 )
 from slide_deduper import classify_slide, process_slides  # noqa: E402
+from transcriber import load_pcm16_wav_as_float32  # noqa: E402
 
 
 def _make_sine_wav(path: Path, duration_sec: float = 2.0, sample_rate: int = 48000, channels: int = 2) -> None:
@@ -58,6 +59,8 @@ def test_process_loopback_binary_builds_and_prints_help(tmp_path: Path) -> None:
     res = subprocess.run([str(exe), "--help"], capture_output=True, text=True, timeout=15)
     assert res.returncode == 0
     assert "ProcessLoopbackRecorder.exe" in res.stdout
+    assert "--wait-for-audio" in res.stdout
+    assert "--stop-on-silence-sec" in res.stdout
 
 
 def test_atempo_filter_chain_and_ffmpeg_normalization(tmp_path: Path) -> None:
@@ -319,3 +322,23 @@ def test_obsidian_exporter_collision_png_limit_and_no_frontmatter(tmp_path: Path
     assert strip_yaml_frontmatter("---\na: 1\n---\n\nHello") == "Hello"
     assert "/" not in slugify_korean("A/B:C*D")
     assert resolve_non_colliding_path(inbox, out1.name).name.endswith("_v3.md")
+
+
+def test_load_pcm16_wav_as_float32_and_empty_guard(tmp_path: Path) -> None:
+    wav_path = tmp_path / "tone_16k.wav"
+    _make_sine_wav(wav_path, duration_sec=0.5, sample_rate=16000, channels=1)
+    arr, sr = load_pcm16_wav_as_float32(wav_path)
+    assert sr == 16000
+    assert arr.dtype == np.float32
+    assert arr.ndim == 1
+    assert arr.shape[0] == 8000
+    assert float(np.max(np.abs(arr))) > 0.2
+
+    empty_wav = tmp_path / "empty_16k.wav"
+    with wave.open(str(empty_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"")
+    with pytest.raises(RuntimeError, match="0 samples"):
+        load_pcm16_wav_as_float32(empty_wav)

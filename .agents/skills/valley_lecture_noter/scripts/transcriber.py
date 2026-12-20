@@ -4,10 +4,33 @@ from __future__ import annotations
 
 import abc
 import time
+import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import numpy as np
+
 from config_loader import write_json_atomic
+
+
+def load_pcm16_wav_as_float32(audio_wav: Path) -> tuple[np.ndarray, int]:
+    """Load PCM 16-bit WAV directly with stdlib wave + numpy (bypasses PyAV version bugs)."""
+    with wave.open(str(audio_wav), "rb") as wf:
+        channels = wf.getnchannels()
+        sample_rate = wf.getframerate()
+        sampwidth = wf.getsampwidth()
+        frames = wf.getnframes()
+        raw = wf.readframes(frames)
+
+    if sampwidth != 2:
+        raise ValueError(f"Expected 16-bit PCM WAV, got sampwidth={sampwidth}")
+    if frames == 0 or not raw:
+        raise RuntimeError(f"Audio file contains 0 samples: {audio_wav}")
+
+    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        arr = arr.reshape(-1, channels).mean(axis=1)
+    return arr, sample_rate
 
 
 def format_timestamp(seconds: float) -> str:
@@ -109,16 +132,21 @@ class FasterWhisperTranscriber(BaseTranscriber):
         if not audio_wav.exists():
             raise FileNotFoundError(f"Normalized audio file not found: {audio_wav}")
 
+        audio_np, sample_rate = load_pcm16_wav_as_float32(audio_wav)
+        if sample_rate != 16000:
+            raise ValueError(f"Expected 16kHz normalized WAV for faster-whisper, got {sample_rate}Hz")
+
         t_load_start = time.monotonic()
         model = self._load_model()
         load_sec = time.monotonic() - t_load_start
 
         t0 = time.monotonic()
         segments_iter, info = model.transcribe(
-            str(audio_wav),
+            audio_np,
             language=language,
             beam_size=self.beam_size,
             vad_filter=self.vad_filter,
+            condition_on_previous_text=False,
             initial_prompt=initial_prompt or None,
         )
 

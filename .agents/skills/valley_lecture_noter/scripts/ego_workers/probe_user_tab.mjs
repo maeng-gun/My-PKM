@@ -11,7 +11,9 @@ if (!jobFile) {
 
 const job = JSON.parse(await fs.readFile(jobFile, "utf8"));
 const pattern = job.lectureUrlPattern || "valley.town/neuron-club/special-lectures";
-const detailRegex = new RegExp("valley\\.town/neuron-club/special-lectures/([^/?#]+)", "i");
+const trainingPattern = job.trainingUrlPattern || "valley.town/training/";
+const specialDetailRegex = /valley\.town\/neuron-club\/special-lectures\/([^/?#]+)/i;
+const trainingDetailRegex = /valley\.town\/training\/([^/?#]+)\/lecture\/([^/?#]+)/i;
 
 const matches = [];
 const allTabs = [];
@@ -26,18 +28,33 @@ for (const sp of userSpaces) {
     const tabs = await task.tabs();
     for (const tab of tabs) {
       const url = tab.url || "";
+      const lowerUrl = url.toLowerCase();
       allTabs.push({ spaceId: sp.id, spaceName: sp.name || "", title: tab.title || "", url, active: !!tab.active });
-      if (url.toLowerCase().includes(pattern.toLowerCase()) || url.toLowerCase().includes("valley.town")) {
-        const detailMatch = url.match(detailRegex);
+      if (
+        lowerUrl.includes(pattern.toLowerCase()) ||
+        lowerUrl.includes(trainingPattern.toLowerCase()) ||
+        lowerUrl.includes("valley.town")
+      ) {
+        const specialMatch = url.match(specialDetailRegex);
+        const trainingMatch = url.match(trainingDetailRegex);
+        const isSpecialLectures = lowerUrl.includes("special-lectures");
+        const isTraining = lowerUrl.includes("/training");
+        const isDetailPage = Boolean(specialMatch || trainingMatch);
+        const lectureType = trainingMatch ? "training" : (specialMatch ? "special_lecture" : null);
+        const programSlug = trainingMatch ? trainingMatch[1] : null;
+        const lectureId = trainingMatch ? trainingMatch[2] : (specialMatch ? specialMatch[1] : null);
         matches.push({
           spaceId: sp.id,
           spaceName: sp.name || "",
           title: tab.title || "",
           url,
           active: !!tab.active,
-          isSpecialLectures: url.toLowerCase().includes("special-lectures"),
-          isDetailPage: Boolean(detailMatch),
-          lectureId: detailMatch ? detailMatch[1] : null,
+          isSpecialLectures,
+          isTraining,
+          isDetailPage,
+          lectureType,
+          programSlug,
+          lectureId,
         });
       }
     }
@@ -54,11 +71,13 @@ for (const sp of userSpaces) {
   }
 }
 
-// Prioritize: detail page (active first) > special-lectures list page > any valley.town tab
+// Prioritize: detail page > active > (special-lectures or training) > any valley.town tab
 matches.sort((a, b) => {
   if (a.isDetailPage !== b.isDetailPage) return a.isDetailPage ? -1 : 1;
-  if (a.isSpecialLectures !== b.isSpecialLectures) return a.isSpecialLectures ? -1 : 1;
   if (a.active !== b.active) return a.active ? -1 : 1;
+  const aTarget = a.isSpecialLectures || a.isTraining;
+  const bTarget = b.isSpecialLectures || b.isTraining;
+  if (aTarget !== bTarget) return aTarget ? -1 : 1;
   return 0;
 });
 

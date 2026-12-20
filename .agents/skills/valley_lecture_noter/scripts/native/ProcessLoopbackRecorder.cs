@@ -181,6 +181,7 @@ namespace ProcessLoopbackRecorder
         private const uint PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE = 0;
         private const int AUDCLNT_SHAREMODE_SHARED = 0;
         private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+        private const uint AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000;
         private const uint AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000;
         private const uint AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
         private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002;
@@ -231,7 +232,7 @@ namespace ProcessLoopbackRecorder
 
         private static void PrintUsage()
         {
-            Console.WriteLine("ProcessLoopbackRecorder.exe --pid <PID> --out <WAV_PATH> [--max-seconds <SEC>]");
+            Console.WriteLine("ProcessLoopbackRecorder.exe --pid <PID> --out <WAV_PATH> [--max-seconds <SEC>] [--stop-on-silence-sec <SEC>] [--wait-for-audio] [--wait-timeout-sec <SEC>]");
             Console.WriteLine("Records WASAPI Process Loopback audio for the target process tree (Windows 10/11 Build 20348+).");
             Console.WriteLine("Send 'STOP' on stdin to finalize and exit cleanly.");
         }
@@ -242,6 +243,9 @@ namespace ProcessLoopbackRecorder
             uint targetPid = 0;
             string outPath = null;
             double maxSeconds = 0.0;
+            double stopOnSilenceSec = 0.0;
+            bool waitForAudio = false;
+            double waitTimeoutSec = 300.0;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -268,6 +272,26 @@ namespace ProcessLoopbackRecorder
                     if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out maxSeconds))
                     {
                         Console.Error.WriteLine("Invalid --max-seconds value");
+                        return 2;
+                    }
+                }
+                else if (a == "--stop-on-silence-sec" && i + 1 < args.Length)
+                {
+                    if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out stopOnSilenceSec))
+                    {
+                        Console.Error.WriteLine("Invalid --stop-on-silence-sec value");
+                        return 2;
+                    }
+                }
+                else if (a == "--wait-for-audio")
+                {
+                    waitForAudio = true;
+                }
+                else if (a == "--wait-timeout-sec" && i + 1 < args.Length)
+                {
+                    if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out waitTimeoutSec))
+                    {
+                        Console.Error.WriteLine("Invalid --wait-timeout-sec value");
                         return 2;
                     }
                 }
@@ -363,13 +387,14 @@ namespace ProcessLoopbackRecorder
                 };
 
                 uint streamFlags = AUDCLNT_STREAMFLAGS_LOOPBACK
+                                 | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                                  | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                                  | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
                 hr = audioClient.Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
                     streamFlags,
-                    10000000, // 1 second buffer
+                    0, // event-driven Process Loopback uses 0
                     0,
                     ref wfx,
                     IntPtr.Zero);
@@ -378,6 +403,17 @@ namespace ProcessLoopbackRecorder
                 {
                     Console.WriteLine(
                         "{\"ok\":false,\"stage\":\"IAudioClient.Initialize\",\"hresult\":\"0x" +
+                        hr.ToString("X8") + "\"}");
+                    return 6;
+                }
+
+                EventWaitHandle sampleReadyEvent = new EventWaitHandle(false, EventResetMode.AutoReset);
+                hr = audioClient.SetEventHandle(sampleReadyEvent.SafeWaitHandle.DangerousGetHandle());
+                if (hr < 0)
+                {
+                    sampleReadyEvent.Dispose();
+                    Console.WriteLine(
+                        "{\"ok\":false,\"stage\":\"SetEventHandle\",\"hresult\":\"0x" +
                         hr.ToString("X8") + "\"}");
                     return 6;
                 }
@@ -420,12 +456,17 @@ namespace ProcessLoopbackRecorder
 
                 long totalFrames = 0;
                 ulong totalDataBytes = 0;
+                long eventSignals = 0;
+                long packetsRead = 0;
+                long silentPackets = 0;
+                long nonSilentPackets = 0;
                 double sumSq = 0.0;
                 long sampleCount = 0;
                 byte[] copyBuf = new byte[65536];
                 byte[] silentBuf = new byte[65536];
                 bool warnedSilence = false;
 
+                using (sampleReadyEvent)
                 using (var fs = new FileStream(outPath, FileMode.Create, FileAccess.ReadWrite, FileShare.Read))
                 {
                     WriteWavHeader(fs, sampleRate, channels, bitsPerSample, 0);
@@ -440,15 +481,56 @@ namespace ProcessLoopbackRecorder
                     }
 
                     // Signal ready to Python parent
-                    Console.WriteLine("{\"event\":\"RECORDING_STARTED\",\"pid\":" + targetPid + "}");
+                    if (waitForAudio)
+                    {
+                        Console.WriteLine(
+                            "{\"event\":\"WAITING_FOR_AUDIO\",\"pid\":" + targetPid +
+                            ",\"wait_timeout_sec\":" + waitTimeoutSec.ToString("F1", CultureInfo.InvariantCulture) + "}");
+                    }
+                    else
+                    {
+                        Console.WriteLine("{\"event\":\"RECORDING_STARTED\",\"pid\":" + targetPid + ",\"mode\":\"event_callback\"}");
+                    }
                     Console.Out.Flush();
 
-                    var sw = Stopwatch.StartNew();
+                    var waitSw = Stopwatch.StartNew();
+                    var recSw = new Stopwatch();
+                    bool audioDetected = !waitForAudio;
+                    int consecutiveLoudPackets = 0;
+                    bool timedOutWaiting = false;
+                    if (audioDetected)
+                    {
+                        recSw.Start();
+                    }
+
+                    double lastSoundWallSec = 0.0;
+                    bool sawSound = false;
                     while (!_stopRequested)
                     {
-                        if (maxSeconds > 0 && sw.Elapsed.TotalSeconds >= maxSeconds)
+                        if (!audioDetected)
                         {
-                            break;
+                            if (waitTimeoutSec > 0 && waitSw.Elapsed.TotalSeconds >= waitTimeoutSec)
+                            {
+                                timedOutWaiting = true;
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            if (maxSeconds > 0 && recSw.Elapsed.TotalSeconds >= maxSeconds)
+                            {
+                                break;
+                            }
+                            if (stopOnSilenceSec > 0 && sawSound && (recSw.Elapsed.TotalSeconds - lastSoundWallSec) >= stopOnSilenceSec)
+                            {
+                                break;
+                            }
+                        }
+
+                        bool signaled = sampleReadyEvent.WaitOne(200);
+                        if (signaled)
+                        {
+                            eventSignals++;
                         }
 
                         uint packetFrames = 0;
@@ -456,12 +538,6 @@ namespace ProcessLoopbackRecorder
                         if (hr < 0)
                         {
                             break;
-                        }
-
-                        if (packetFrames == 0)
-                        {
-                            Thread.Sleep(10);
-                            continue;
                         }
 
                         while (packetFrames > 0)
@@ -478,37 +554,87 @@ namespace ProcessLoopbackRecorder
                                 break;
                             }
 
+                            packetsRead++;
                             int numBytes = (int)numFrames * bytesPerFrame;
                             if (numBytes > 0)
                             {
-                                if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
-                                {
-                                    if (silentBuf.Length < numBytes)
-                                    {
-                                        silentBuf = new byte[numBytes];
-                                    }
-                                    fs.Write(silentBuf, 0, numBytes);
-                                    sampleCount += (long)numFrames * channels;
-                                }
-                                else
+                                bool isSilentFlag = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero;
+                                double pktRms = 0.0;
+                                double pktSumSq = 0.0;
+                                int pktSamples = 0;
+
+                                if (!isSilentFlag)
                                 {
                                     if (copyBuf.Length < numBytes)
                                     {
                                         copyBuf = new byte[numBytes];
                                     }
                                     Marshal.Copy(dataPtr, copyBuf, 0, numBytes);
-                                    fs.Write(copyBuf, 0, numBytes);
-
                                     for (int i = 0; i + 1 < numBytes; i += 2)
                                     {
                                         short s = (short)(copyBuf[i] | (copyBuf[i + 1] << 8));
                                         double norm = s / 32768.0;
-                                        sumSq += norm * norm;
-                                        sampleCount++;
+                                        pktSumSq += norm * norm;
+                                        pktSamples++;
+                                    }
+                                    if (pktSamples > 0)
+                                    {
+                                        pktRms = Math.Sqrt(pktSumSq / pktSamples);
                                     }
                                 }
-                                totalFrames += numFrames;
-                                totalDataBytes += (ulong)numBytes;
+
+                                if (!audioDetected)
+                                {
+                                    if (!isSilentFlag && pktRms > 0.003) // ~ -50.5 dB
+                                    {
+                                        consecutiveLoudPackets++;
+                                        if (consecutiveLoudPackets >= 3)
+                                        {
+                                            audioDetected = true;
+                                            sawSound = true;
+                                            recSw.Restart();
+                                            lastSoundWallSec = 0.0;
+                                            double detDb = (pktRms > 1e-9) ? 20.0 * Math.Log10(pktRms) : -120.0;
+                                            Console.WriteLine(
+                                                "{\"event\":\"AUDIO_DETECTED\",\"wait_elapsed_sec\":" +
+                                                waitSw.Elapsed.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture) +
+                                                ",\"rms_db\":" + detDb.ToString("F2", CultureInfo.InvariantCulture) + "}");
+                                            Console.Out.Flush();
+                                        }
+                                    }
+                                    else
+                                    {
+                                        consecutiveLoudPackets = 0;
+                                    }
+                                }
+
+                                if (audioDetected)
+                                {
+                                    if (isSilentFlag)
+                                    {
+                                        silentPackets++;
+                                        if (silentBuf.Length < numBytes)
+                                        {
+                                            silentBuf = new byte[numBytes];
+                                        }
+                                        fs.Write(silentBuf, 0, numBytes);
+                                        sampleCount += (long)numFrames * channels;
+                                    }
+                                    else
+                                    {
+                                        nonSilentPackets++;
+                                        fs.Write(copyBuf, 0, numBytes);
+                                        sumSq += pktSumSq;
+                                        sampleCount += pktSamples;
+                                        if (pktRms > 0.002) // ~ -54 dB
+                                        {
+                                            sawSound = true;
+                                            lastSoundWallSec = recSw.Elapsed.TotalSeconds;
+                                        }
+                                    }
+                                    totalFrames += numFrames;
+                                    totalDataBytes += (ulong)numBytes;
+                                }
                             }
 
                             captureClient.ReleaseBuffer(numFrames);
@@ -520,7 +646,7 @@ namespace ProcessLoopbackRecorder
                             }
                         }
 
-                        if (!warnedSilence && sw.Elapsed.TotalSeconds >= 10.0)
+                        if (audioDetected && !warnedSilence && recSw.Elapsed.TotalSeconds >= 10.0)
                         {
                             double rms10 = (sampleCount > 0) ? Math.Sqrt(sumSq / sampleCount) : 0.0;
                             double db10 = (rms10 > 1e-9) ? 20.0 * Math.Log10(rms10) : -120.0;
@@ -529,8 +655,10 @@ namespace ProcessLoopbackRecorder
                                 warnedSilence = true;
                                 Console.WriteLine(
                                     "{\"event\":\"SILENCE_WARNING\",\"elapsed_sec\":" +
-                                    sw.Elapsed.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture) +
-                                    ",\"rms_db\":" + db10.ToString("F2", CultureInfo.InvariantCulture) + "}");
+                                    recSw.Elapsed.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture) +
+                                    ",\"rms_db\":" + db10.ToString("F2", CultureInfo.InvariantCulture) +
+                                    ",\"event_signals\":" + eventSignals +
+                                    ",\"packets_read\":" + packetsRead + "}");
                                 Console.Out.Flush();
                             }
                         }
@@ -543,6 +671,15 @@ namespace ProcessLoopbackRecorder
                         : (uint)totalDataBytes;
                     WriteWavHeader(fs, sampleRate, channels, bitsPerSample, clampedDataBytes);
                     fs.Flush();
+
+                    if (timedOutWaiting)
+                    {
+                        Console.WriteLine(
+                            "{\"ok\":false,\"event\":\"WAIT_AUDIO_TIMEOUT\",\"wait_elapsed_sec\":" +
+                            waitSw.Elapsed.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture) + "}");
+                        Console.Out.Flush();
+                        return 10;
+                    }
                 }
 
                 double durationSec = totalFrames / (double)sampleRate;
@@ -552,6 +689,10 @@ namespace ProcessLoopbackRecorder
 
                 Console.WriteLine(
                     "{\"ok\":true,\"event\":\"RECORDING_DONE\",\"frames\":" + totalFrames +
+                    ",\"event_signals\":" + eventSignals +
+                    ",\"packets_read\":" + packetsRead +
+                    ",\"silent_packets\":" + silentPackets +
+                    ",\"non_silent_packets\":" + nonSilentPackets +
                     ",\"duration_sec\":" + durationSec.ToString("F3", CultureInfo.InvariantCulture) +
                     ",\"rms_db\":" + rmsDb.ToString("F2", CultureInfo.InvariantCulture) +
                     ",\"bytes\":" + totalDataBytes +

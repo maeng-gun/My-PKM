@@ -13,17 +13,35 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 SCRIPT_DIR = Path(__file__).resolve().parent
 WORKERS_DIR = SCRIPT_DIR / "ego_workers"
 
-URL_ID_RE = re.compile(r"/neuron-club/special-lectures/([^/?#\s\)\"']+)", re.IGNORECASE)
+SPECIAL_LECTURE_ID_RE = re.compile(r"/neuron-club/special-lectures/([^/?#\s\)\"']+)", re.IGNORECASE)
+TRAINING_LECTURE_ID_RE = re.compile(r"/training/([^/?#\s\)\"']+)/lecture/([^/?#\s\)\"']+)", re.IGNORECASE)
+URL_ID_RE = SPECIAL_LECTURE_ID_RE
 SOURCE_URL_LINE_RE = re.compile(
     r"(?:^source_url\s*:\s*[\"']?([^\"'\r\n]+)|원문\s*링크\**\s*:\s*\[?[^\]]*\]?\(?([^)\s]+))",
     re.MULTILINE,
 )
 
 
-def extract_lecture_id(url: str) -> Optional[str]:
-    """Extract Valley AI lecture ID from a special-lectures detail URL."""
-    m = URL_ID_RE.search(url or "")
+def detect_lecture_type(url: str) -> str:
+    """Return 'training' for /training/ URLs, otherwise 'special_lecture'."""
+    if "/training/" in (url or "").lower():
+        return "training"
+    return "special_lecture"
+
+
+def extract_program_slug(url: str) -> Optional[str]:
+    """Extract program slug from a Valley AI training lecture URL."""
+    m = TRAINING_LECTURE_ID_RE.search(url or "")
     return m.group(1) if m else None
+
+
+def extract_lecture_id(url: str) -> Optional[str]:
+    """Extract Valley AI lecture ID from a special-lectures or training detail URL."""
+    mt = TRAINING_LECTURE_ID_RE.search(url or "")
+    if mt:
+        return mt.group(2)
+    ms = SPECIAL_LECTURE_ID_RE.search(url or "")
+    return ms.group(1) if ms else None
 
 
 def normalize_url(url: str) -> str:
@@ -56,7 +74,7 @@ def find_duplicate_lecture(source_url: str, scan_dirs: List[Path]) -> Optional[T
                 if target_id and extract_lecture_id(found) == target_id:
                     return (md_path, found)
             # Also catch bare URL occurrences in markdown body
-            if target_id and f"/special-lectures/{target_id}" in text:
+            if target_id and (f"/special-lectures/{target_id}" in text or f"/lecture/{target_id}" in text):
                 return (md_path, f"id:{target_id}")
     return None
 
@@ -113,11 +131,17 @@ def _run_worker_sync(worker_name: str, job_payload: Dict[str, Any], timeout: int
                 pass
 
 
-def probe_open_lecture_tab(lecture_url_pattern: str = "valley.town/neuron-club/special-lectures/") -> Dict[str, Any]:
-    """Probe open user ego-browser tabs for Valley AI special-lectures URL."""
+def probe_open_lecture_tab(
+    lecture_url_pattern: str = "valley.town/neuron-club/special-lectures/",
+    training_url_pattern: str = "valley.town/training/",
+) -> Dict[str, Any]:
+    """Probe open user ego-browser tabs for Valley AI special-lectures or training URL."""
     rc, out_data, log = _run_worker_sync(
         "probe_user_tab.mjs",
-        {"lectureUrlPattern": lecture_url_pattern},
+        {
+            "lectureUrlPattern": lecture_url_pattern,
+            "trainingUrlPattern": training_url_pattern,
+        },
         timeout=45,
     )
     if not out_data:
@@ -167,6 +191,48 @@ def finish_task_space(task_space_name: str = "valley-lecture-noter") -> Dict[str
     return {"ok": rc == 0, "rc": rc, "data": out_data, "log": log}
 
 
+def start_user_space_playback(
+    url: str,
+    playback_rate: float = 1.25,
+    start_at_sec: float = 0.0,
+    reuse_user_tab: bool = True,
+) -> Dict[str, Any]:
+    """Play lecture in Space 0 and hand control back so audio is UNMUTED."""
+    rc, out_data, log = _run_worker_sync(
+        "start_user_space_playback.mjs",
+        {
+            "url": url,
+            "playbackRate": playback_rate,
+            "startAtSec": start_at_sec,
+            "reuseUserTab": bool(reuse_user_tab),
+        },
+        timeout=90,
+    )
+    if not out_data:
+        raise RuntimeError(f"start_user_space_playback failed (rc={rc}): {log}")
+    if rc == 2 or out_data.get("error") == "AUTH_REQUIRED":
+        raise PermissionError(
+            "Valley AI login session expired in ego-browser. Please sign in and retry."
+        )
+    if rc != 0 or not out_data.get("ok"):
+        raise RuntimeError(f"start_user_space_playback error (rc={rc}): {out_data} | {log}")
+    return out_data
+
+
+def stop_user_space_playback(
+    space_id: int,
+    temp_tab_label: Optional[str],
+    restore_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Re-claim Space 0 briefly, pause lecture, restore user tab URL if reused, or close temp tab."""
+    rc, out_data, log = _run_worker_sync(
+        "stop_user_space_playback.mjs",
+        {"spaceId": space_id, "tempTabLabel": temp_tab_label, "restoreUrl": restore_url},
+        timeout=45,
+    )
+    return {"ok": rc == 0, "rc": rc, "data": out_data, "log": log}
+
+
 def run_play_and_capture(
     url: str,
     raw_frames_dir: Path,
@@ -178,6 +244,7 @@ def run_play_and_capture(
     start_at_sec: float = 0.0,
     duration_fallback_sec: int = 0,
     task_space_name: str = "valley-lecture-noter",
+    capture_screenshots: bool = False,
     on_playback_started: Optional[Callable[[Dict[str, Any]], None]] = None,
     on_capture_done: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
@@ -200,6 +267,7 @@ def run_play_and_capture(
         "testSeconds": test_seconds,
         "startAtSec": start_at_sec,
         "durationFallbackSec": duration_fallback_sec,
+        "captureScreenshots": bool(capture_screenshots),
         "rawFramesDir": Path(raw_frames_dir).resolve().as_posix(),
         "manifestPath": Path(manifest_path).resolve().as_posix(),
     }

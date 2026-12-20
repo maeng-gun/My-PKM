@@ -11,7 +11,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import psutil
@@ -108,6 +108,23 @@ def find_ego_root_pid(process_name: str = "ego") -> Optional[int]:
     return min(procs.keys())
 
 
+def find_ego_audio_service_pid(process_name: str = "ego") -> Optional[int]:
+    """Find the Chromium audio.mojom.AudioService utility subprocess PID."""
+    target = process_name.lower()
+    target_exe = target if target.endswith(".exe") else target + ".exe"
+    for p in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            name = (p.info.get("name") or "").lower()
+            if name not in (target, target_exe):
+                continue
+            cmdline = " ".join(p.info.get("cmdline") or [])
+            if "audio.mojom.AudioService" in cmdline:
+                return int(p.info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return None
+
+
 def build_atempo_filter(playback_rate: float) -> str:
     """Build FFmpeg atempo filter chain to restore playback_rate audio to 1.0x speed."""
     if playback_rate <= 0:
@@ -160,6 +177,76 @@ def normalize_audio_with_ffmpeg(
     return info
 
 
+def concat_wavs_with_ffmpeg(
+    wav_paths: List[Path],
+    out_wav: Path,
+    sample_rate_out: int = 16000,
+) -> Dict[str, Any]:
+    """Concatenate multiple 1.0x WAV files sequentially into a single 16kHz Mono PCM WAV."""
+    resolved: List[Path] = [Path(p).resolve() for p in wav_paths]
+    if not resolved:
+        raise ValueError("concat_wavs_with_ffmpeg requires at least one input WAV path.")
+    for p in resolved:
+        if not p.exists():
+            raise FileNotFoundError(f"Input WAV not found for concatenation: {p}")
+
+    parts: List[Dict[str, Any]] = []
+    offset_sec = 0.0
+    for p in resolved:
+        p_info = inspect_wav(p)
+        dur = float(p_info["duration_sec"])
+        parts.append(
+            {
+                "path": str(p),
+                "start_sec": round(offset_sec, 3),
+                "duration_sec": dur,
+            }
+        )
+        offset_sec += dur
+
+    out_wav = Path(out_wav).resolve()
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+
+    # Guard against in-place overwrite when an input equals out_wav
+    same_as_out = any(p == out_wav for p in resolved)
+    tmp_out = out_wav.with_suffix(".concat.tmp.wav") if same_as_out else out_wav
+
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    for p in resolved:
+        cmd.extend(["-i", str(p)])
+    in_labels = "".join(f"[{i}:a]" for i in range(len(resolved)))
+    filter_complex = f"{in_labels}concat=n={len(resolved)}:v=0:a=1[out]"
+    cmd.extend(
+        [
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[out]",
+            "-ac",
+            "1",
+            "-ar",
+            str(sample_rate_out),
+            "-c:a",
+            "pcm_s16le",
+            str(tmp_out),
+        ]
+    )
+
+    t0 = time.monotonic()
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    elapsed = time.monotonic() - t0
+    if res.returncode != 0 or not tmp_out.exists():
+        raise RuntimeError(f"FFmpeg concat failed (rc={res.returncode}): {res.stderr}")
+    if same_as_out:
+        tmp_out.replace(out_wav)
+
+    info = inspect_wav(out_wav)
+    info["parts"] = parts
+    info["part_count"] = len(parts)
+    info["elapsed_sec"] = round(elapsed, 3)
+    return info
+
+
 def inspect_wav(wav_path: Path) -> Dict[str, Any]:
     """Compute duration, channels, sample rate, and RMS dB of a PCM WAV file."""
     wav_path = Path(wav_path)
@@ -200,16 +287,26 @@ class AudioRecorder:
         mode: str = "process_loopback",
         bin_dir: Optional[Path] = None,
         target_process_name: str = "ego",
+        pid_mode: str = "root",
         fallback_device_name: Optional[str] = None,
         max_seconds: float = 0.0,
+        stop_on_silence_sec: float = 0.0,
+        wait_for_audio: bool = False,
+        wait_timeout_sec: float = 300.0,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.out_wav = Path(out_wav)
         self.requested_mode = mode
         self.active_mode: Optional[str] = None
         self.bin_dir = Path(bin_dir) if bin_dir else (SCRIPT_DIR.parent / "bin")
         self.target_process_name = target_process_name
+        self.pid_mode = pid_mode
         self.fallback_device_name = fallback_device_name
         self.max_seconds = float(max_seconds)
+        self.stop_on_silence_sec = float(stop_on_silence_sec)
+        self.wait_for_audio = bool(wait_for_audio)
+        self.wait_timeout_sec = float(wait_timeout_sec)
+        self.on_event = on_event
 
         self._proc: Optional[subprocess.Popen[str]] = None
         self._stdout_lines: List[str] = []
@@ -237,7 +334,13 @@ class AudioRecorder:
         return self._start_device_loopback()
 
     def _start_process_loopback(self) -> Dict[str, Any]:
-        pid = find_ego_root_pid(self.target_process_name)
+        if self.pid_mode == "audio_service":
+            pid = find_ego_audio_service_pid(self.target_process_name)
+            if pid is None:
+                print("[AudioRecorder] AudioService PID not found; falling back to root PID.")
+                pid = find_ego_root_pid(self.target_process_name)
+        else:
+            pid = find_ego_root_pid(self.target_process_name)
         if pid is None:
             raise RuntimeError(f"Could not locate running process '{self.target_process_name}.exe'")
 
@@ -245,6 +348,11 @@ class AudioRecorder:
         cmd = [str(exe_path), "--pid", str(pid), "--out", str(self.out_wav)]
         if self.max_seconds > 0:
             cmd.extend(["--max-seconds", f"{self.max_seconds:.2f}"])
+        if self.stop_on_silence_sec > 0:
+            cmd.extend(["--stop-on-silence-sec", f"{self.stop_on_silence_sec:.2f}"])
+        if self.wait_for_audio:
+            cmd.append("--wait-for-audio")
+            cmd.extend(["--wait-timeout-sec", f"{self.wait_timeout_sec:.2f}"])
 
         self._started_event.clear()
         self._stdout_lines.clear()
@@ -268,15 +376,25 @@ class AudioRecorder:
                 self._stdout_lines.append(line)
                 try:
                     evt = json.loads(line)
-                    if evt.get("event") == "RECORDING_STARTED":
+                    et = evt.get("event")
+                    if self.on_event:
+                        self.on_event(evt)
+                    if et in ("RECORDING_STARTED", "WAITING_FOR_AUDIO"):
+                        if et == "WAITING_FOR_AUDIO":
+                            print(f"[AudioRecorder] Armed & waiting for audio: {line}", flush=True)
                         self._started_event.set()
+                    elif et == "AUDIO_DETECTED":
+                        print(f"[AudioRecorder] Audio detected! Recording started: {line}", flush=True)
+                    elif et == "WAIT_AUDIO_TIMEOUT":
+                        self._summary = evt
+                        self._start_error = line
                     elif evt.get("ok") is False:
                         self._start_error = line
                         self._started_event.set()
-                    elif evt.get("event") == "RECORDING_DONE":
+                    elif et == "RECORDING_DONE":
                         self._summary = evt
-                    elif evt.get("event") == "SILENCE_WARNING":
-                        print(f"[AudioRecorder] WARNING: Low audio level detected: {line}")
+                    elif et == "SILENCE_WARNING":
+                        print(f"[AudioRecorder] WARNING: Low audio level detected: {line}", flush=True)
                 except json.JSONDecodeError:
                     pass
             self._started_event.set()
@@ -298,7 +416,7 @@ class AudioRecorder:
             )
 
         self.active_mode = "process_loopback"
-        return {"mode": self.active_mode, "pid": pid, "exe": str(exe_path)}
+        return {"mode": self.active_mode, "pid": pid, "pid_mode": self.pid_mode, "exe": str(exe_path)}
 
     def _start_device_loopback(self) -> Dict[str, Any]:
         import pyaudiowpatch as pyaudio
@@ -328,7 +446,6 @@ class AudioRecorder:
 
         channels = int(loopback_dev["maxInputChannels"])
         rate = int(loopback_dev["defaultSampleRate"])
-        audio_q: queue.Queue[bytes] = queue.Queue()
         self._fb_stop.clear()
         self._fb_error = None
         ready_evt = threading.Event()
@@ -338,11 +455,8 @@ class AudioRecorder:
             sum_sq = 0.0
             sample_count = 0
             t_start = time.monotonic()
+            stream = None
             try:
-                def _cb(in_data, frame_count, time_info, status):
-                    audio_q.put(in_data)
-                    return (None, pyaudio.paContinue)
-
                 stream = pa.open(
                     format=pyaudio.paInt16,
                     channels=channels,
@@ -350,20 +464,17 @@ class AudioRecorder:
                     frames_per_buffer=1024,
                     input=True,
                     input_device_index=loopback_dev["index"],
-                    stream_callback=_cb,
                 )
                 with wave.open(str(self.out_wav), "wb") as wf:
                     wf.setnchannels(channels)
                     wf.setsampwidth(2)
                     wf.setframerate(rate)
-                    stream.start_stream()
                     ready_evt.set()
                     while not self._fb_stop.is_set():
                         if self.max_seconds > 0 and (time.monotonic() - t_start) >= self.max_seconds:
                             break
-                        try:
-                            chunk = audio_q.get(timeout=0.1)
-                        except queue.Empty:
+                        chunk = stream.read(1024, exception_on_overflow=False)
+                        if not chunk:
                             continue
                         wf.writeframes(chunk)
                         n_frames = len(chunk) // (2 * channels)
@@ -372,8 +483,10 @@ class AudioRecorder:
                         if samples.size > 0:
                             sum_sq += float(np.sum(samples * samples))
                             sample_count += samples.size
-                stream.stop_stream()
-                stream.close()
+                if stream is not None:
+                    stream.stop_stream()
+                    stream.close()
+                    stream = None
 
                 duration = frames / float(rate) if rate else 0.0
                 rms = math.sqrt(sum_sq / sample_count) if sample_count > 0 else 0.0
@@ -403,6 +516,36 @@ class AudioRecorder:
 
         self.active_mode = "device_loopback"
         return {"mode": self.active_mode, "device": loopback_dev["name"]}
+
+    def wait(self, timeout: Optional[float] = None) -> Dict[str, Any]:
+        """Wait for recorder to finish on its own (e.g. max_seconds or stop_on_silence_sec)."""
+        if self.active_mode == "process_loopback" and self._proc is not None:
+            try:
+                self._proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return self.stop()
+            if self._stdout_thread:
+                self._stdout_thread.join(timeout=3.0)
+            if not self._summary and self.out_wav.exists():
+                self._summary = inspect_wav(self.out_wav)
+                self._summary["ok"] = self._proc.returncode == 0
+            self._summary.setdefault("mode", "process_loopback")
+            self._summary.setdefault("returncode", self._proc.returncode)
+            self._proc = None
+            return self._summary
+
+        if self.active_mode == "device_loopback" and self._fb_thread is not None:
+            self._fb_thread.join(timeout=timeout)
+            if self._fb_thread.is_alive():
+                return self.stop()
+            if not self._summary and self.out_wav.exists():
+                self._summary = inspect_wav(self.out_wav)
+                self._summary["ok"] = self._fb_error is None
+            self._summary.setdefault("mode", "device_loopback")
+            self._fb_thread = None
+            return self._summary
+
+        return {"ok": False, "error": "Recorder was not active"}
 
     def stop(self, timeout: float = 15.0) -> Dict[str, Any]:
         """Gracefully stop recording and return audio summary metadata."""

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import re
 import shutil
 import subprocess
@@ -147,15 +148,27 @@ def export_lecture_note(
     clean_md = strip_yaml_frontmatter(raw_md)
 
     # Determine output filename and attached folder
-    ref_date = brief.get("ref_date") or meta.get("ref_date") or "YYYY-MM-DD"
-    speaker_raw = (brief.get("speaker") or meta.get("speaker") or "연사").split()[0]
-    speaker_slug = slugify_korean(speaker_raw, max_len=16)
-    short_title = slugify_korean(brief.get("title") or meta.get("title") or "연사특강", max_len=28)
+    ref_date = brief.get("ref_date") or meta.get("ref_date") or datetime.now().strftime("%Y-%m-%d")
+    lecture_type = brief.get("lecture_type") or meta.get("lecture_type") or "special_lecture"
+    if lecture_type == "training":
+        course_title = brief.get("course_title") or meta.get("course_title") or ""
+        program_slug = brief.get("program_slug") or meta.get("program_slug") or ""
+        lecture_title = brief.get("lecture_title") or meta.get("lecture_title") or ""
+        course_slug = slugify_korean(course_title or program_slug or "트레이닝", max_len=24)
+        lec_slug = slugify_korean(lecture_title or brief.get("title") or meta.get("title") or "강의", max_len=28)
+        default_md_name = f"밸리AI 트레이닝_{course_slug}_{lec_slug}_{ref_date}.md"
+        default_att_folder = f"밸리AI트레이닝_{course_slug}_{ref_date}"
+    else:
+        speaker_raw = (brief.get("speaker") or meta.get("speaker") or "연사").split()[0]
+        speaker_slug = slugify_korean(speaker_raw, max_len=16)
+        short_title = slugify_korean(brief.get("title") or meta.get("title") or "연사특강", max_len=28)
+        default_md_name = f"밸리AI 연사특강_{ref_date}_{speaker_slug}_{short_title}.md"
+        default_att_folder = f"밸리AI연사특강_{speaker_slug}_{ref_date}"
 
-    md_filename = output_filename or brief.get("suggested_md_filename") or f"밸리AI 연사특강_{ref_date}_{speaker_slug}_{short_title}.md"
+    md_filename = output_filename or brief.get("suggested_md_filename") or default_md_name
     if not md_filename.lower().endswith(".md"):
         md_filename += ".md"
-    att_folder_name = attached_folder or brief.get("suggested_attached_folder") or f"밸리AI연사특강_{speaker_slug}_{ref_date}"
+    att_folder_name = attached_folder or brief.get("suggested_attached_folder") or default_att_folder
 
     # Build lookup table for slides in work/<id>/slides/
     lookup: Dict[str, Path] = {}
@@ -228,7 +241,7 @@ def export_lecture_note(
     # Clean large temporary WAVs & raw frames unless --keep-artifacts
     cleaned: List[str] = []
     if not keep_artifacts:
-        for rel in ("audio_raw.wav", "audio_1x_16k.wav"):
+        for rel in ("audio_raw.wav", "audio_1x_16k.wav", "audio_part_1x_16k.wav"):
             p = work_dir / rel
             if p.exists():
                 try:

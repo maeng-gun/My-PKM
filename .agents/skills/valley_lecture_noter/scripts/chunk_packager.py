@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -119,16 +120,21 @@ def build_chunks_and_brief(
 
         chunk_fname = f"chunk_{idx:02d}.md"
         chunk_path = chunks_dir / chunk_fname
+        course_title = (meta.get("course_title") or "").strip()
         header = [
             f"# 청크 {idx:02d} ({format_timestamp(c_start)} ~ {format_timestamp(c_end)})",
             "",
             f"- 강의 제목: {meta.get('title', '')}",
+        ]
+        if course_title:
+            header.append(f"- 과정: {course_title}")
+        header.extend([
             f"- 강사: {meta.get('speaker', '') or '미상'}",
             f"- 구간 길이: {format_timestamp(c_end - c_start)} | 전사 세그먼트: {len(segs)}개 | 정렬 슬라이드: {len(chunk_slides)}장",
             "",
             "---",
             "",
-        ]
+        ])
         body = "\n".join(e[2] for e in events)
         chunk_path.write_text("\n".join(header) + body + "\n", encoding="utf-8")
 
@@ -185,14 +191,31 @@ def build_chunks_and_brief(
         if s.get("needs_visual_review")
     ]
 
-    ref_date = meta.get("ref_date") or "YYYY-MM-DD"
-    speaker_raw = (meta.get("speaker") or "연사").split()[0]
-    speaker_slug = slugify_korean(speaker_raw, max_len=16)
-    short_title = slugify_korean(meta.get("title") or "연사특강", max_len=28)
-    suggested_md_name = f"밸리AI 연사특강_{ref_date}_{speaker_slug}_{short_title}.md"
-    suggested_attached_folder = f"밸리AI연사특강_{speaker_slug}_{ref_date}"
+    ref_date = meta.get("ref_date") or datetime.now().strftime("%Y-%m-%d")
+    lecture_type = meta.get("lecture_type") or "special_lecture"
+    program_slug = meta.get("program_slug") or ""
+    course_title = meta.get("course_title") or ""
+    lecture_title = meta.get("lecture_title") or ""
+
+    if lecture_type == "training":
+        course_slug = slugify_korean(course_title or program_slug or "트레이닝", max_len=24)
+        lec_slug = slugify_korean(lecture_title or meta.get("title") or "강의", max_len=28)
+        suggested_md_name = f"밸리AI 트레이닝_{course_slug}_{lec_slug}_{ref_date}.md"
+        suggested_attached_folder = f"밸리AI트레이닝_{course_slug}_{ref_date}"
+    else:
+        speaker_raw = (meta.get("speaker") or "연사").split()[0]
+        speaker_slug = slugify_korean(speaker_raw, max_len=16)
+        short_title = slugify_korean(meta.get("title") or "연사특강", max_len=28)
+        suggested_md_name = f"밸리AI 연사특강_{ref_date}_{speaker_slug}_{short_title}.md"
+        suggested_attached_folder = f"밸리AI연사특강_{speaker_slug}_{ref_date}"
 
     brief = {
+        "lecture_type": lecture_type,
+        "program_slug": program_slug,
+        "course_title": course_title,
+        "lecture_title": lecture_title,
+        "description": meta.get("description", ""),
+        "supplement": meta.get("supplement", ""),
         "lecture_id": meta.get("lecture_id", ""),
         "title": meta.get("title", ""),
         "speaker": meta.get("speaker", ""),
