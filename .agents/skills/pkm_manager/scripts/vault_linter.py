@@ -547,26 +547,30 @@ def audit_markdown_note(
         is_index_hub = "500. Index" in file_path.parts and data.get("type") == "hub"
         is_in_wiki = "400. Wiki" in file_path.parts
 
-        # Level 1 Master Hubs (C1_~C8_, T1_~T5_, M1_~M6_, 01_~07_, level: 1 hub, or in l1_hubs)
+        # Level 1 Master Hubs (C1_~C8_, T1_~T5_, M1_~M7_, P1_~P4_, 01_~07_, level: 1 hub, or in l1_hubs)
         is_l1_hub = is_in_wiki and (
             file_path.name in l1_hubs
             or (data.get("type") == "hub" and level_val == 1)
-            or (bool(re.match(r"^[TMC]\d+_", file_path.name)) and level_val <= 1 and data.get("type") == "hub")
+            or (bool(re.match(r"^[TMCP]\d+_", file_path.name)) and level_val <= 1 and data.get("type") == "hub")
         )
 
-        # Hierarchical structural wikis that MUST have up: Lv2 (C#-S#, T#-S#, M#-S#), Lv3 (산업_), Lv4 (기업_)
+        # Hierarchical structural wikis that MUST have up: Lv2 (C#-S#, T#-S#, M#-S#, P#-S#), Lv3 (산업_, 체제_), Lv4 (기업_)
         is_hierarchical_industry_wiki = is_in_wiki and (
             file_path.name.startswith("산업_")
+            or file_path.name.startswith("체제_")
             or file_path.name.startswith("기업_")
-            or bool(re.match(r"^[TMC]\d+-S", file_path.name))
+            or bool(re.match(r"^[TMCP]\d+-S", file_path.name))
         )
 
-        # Case / Event wikis in 400. Wiki (allowed to have up: [] when parent general wiki does not exist)
+        # Case / Event / Theme / Comparison wikis in 400. Wiki (allowed to have up: [] when parent general wiki does not exist)
         is_case_or_event_wiki = (
             is_in_wiki
             and not is_hierarchical_industry_wiki
             and not is_l1_hub
-            and data.get("type") in ("analysis", "event", "case")
+            and (
+                data.get("type") in ("analysis", "event", "case")
+                or file_path.name.startswith(("이슈_", "사건_", "테마_", "비교_"))
+            )
         )
 
         is_source_note = data.get("type") == "source" or "300. Sources" in file_path.parts
@@ -576,7 +580,11 @@ def audit_markdown_note(
             or "700. utilize" in file_path.parts
         )
 
-        is_root_project_hub = file_path.name == "밸리AI 독서모임.md" or (data.get("type") == "project" and level_val <= 3)
+        is_root_project_hub = (
+            file_path.name in ("밸리AI 독서모임.md", "프로젝트_밸리AI 독서모임.md")
+            or file_path.name.startswith("프로젝트_")
+            or (data.get("type") == "project" and level_val <= 3)
+        )
 
         is_exempt = (
             is_root_constitution
@@ -855,9 +863,13 @@ def audit_astep(
                     )
                 )
             elif (
-                val.startswith(("산업_", "기업_", "이론_", "매크로_"))
-                or bool(re.match(r"^C\d+_", val))
-                or bool(re.match(r"^C\d+-S[^_]*_", val))
+                val.startswith((
+                    "산업_", "기업_", "이론_", "매크로_",
+                    "체제_", "허브_", "프로젝트_", "개념_", "비교_", "테마_", "이슈_", "사건_",
+                    "전망_", "성과_",
+                ))
+                or bool(re.match(r"^[TMCP]\d+_", val))
+                or bool(re.match(r"^[TMCP]\d+-S[^_]*_", val))
             ) and not any(ch in val for ch in ("[", "]", "~")):
                 if val not in valid_targets:
                     violations.append(
@@ -900,11 +912,12 @@ def audit_astep(
 
         # --- C8.1: Non-Chronological prev in 400. Wiki ---
         if is_wiki_folder:
-            is_structural = (
-                stem.startswith("산업_")
-                or stem.startswith("기업_")
-                or bool(re.match(r"^[TMC]\d+_", stem))
-                or bool(re.match(r"^[TMC]\d+-S", stem))
+            # Note: 전망_ / 성과_ (Case 9) are explicitly chronological and MAY carry prev
+            is_chronological_case9 = stem.startswith(("전망_", "성과_"))
+            is_structural = (not is_chronological_case9) and (
+                stem.startswith(("산업_", "기업_", "체제_", "허브_", "프로젝트_", "개념_"))
+                or bool(re.match(r"^[TMCP]\d+_", stem))
+                or bool(re.match(r"^[TMCP]\d+-S", stem))
                 or fm_dict.get("type") in ("hub", "concept")
             )
             raw_prev = fm_dict.get("prev")
@@ -925,11 +938,8 @@ def audit_astep(
         if is_wiki_folder:
             # Case/event wiki up constraint
             is_case_wiki = not (
-                stem.startswith("산업_")
-                or stem.startswith("기업_")
-                or stem.startswith("도서_")
-                or stem.startswith("인물_")
-                or bool(re.match(r"^[TMC]\d+", stem))
+                stem.startswith(("산업_", "기업_", "도서_", "인물_", "체제_", "허브_", "프로젝트_", "전망_", "성과_"))
+                or bool(re.match(r"^[TMCP]\d+", stem))
             )
             if is_case_wiki:
                 for u in up_stems:

@@ -243,11 +243,11 @@ def infer_swimlane_level(title: str, rel_parts: Tuple[str, ...], fm: Dict[str, A
         return "Lv1"
     if re.match(r"^[TMCP]\d+-S\d+[A-Z]?_", title):
         return "Lv2"
-    if re.match(r"^(산업_|도서_|인물_)", title):
+    if re.match(r"^(산업_|체제_|도서_|인물_|허브_|프로젝트_|성과_|전망_\d{4}년)", title):
         return "Lv3"
     if re.match(r"^(19\d0년대|20\d0년대).*_", title):
         return "Lv3"
-    if re.match(r"^기업_", title):
+    if re.match(r"^(기업_|개념_|비교_|테마_|이슈_|사건_|전망_\d{4}Q\d)", title):
         return "Lv4"
 
     raw_level = fm.get("level")
